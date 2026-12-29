@@ -39,6 +39,7 @@ import android.media.Image;
 
 import java.util.LinkedHashMap;
 import java.util.HashSet;
+import java.util.Collections;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -56,6 +57,8 @@ import com.darkthornstudios.libraryscanner2.tracking.BookTrackingEngine;
 import com.darkthornstudios.libraryscanner2.tracking.TrackedBook;
 import com.darkthornstudios.libraryscanner2.overlay.BookDetectionOverlay;
 import com.darkthornstudios.libraryscanner2.overlay.DetectionOverlayItem;
+import com.darkthornstudios.libraryscanner2.observation.BookTextSnapshot;
+import com.darkthornstudios.libraryscanner2.observation.TextObservationStabilizer;
 
 import android.graphics.RectF;
 
@@ -108,6 +111,9 @@ public class ScannerActivity extends AppCompatActivity {
 
     private final TextGroupingEngine textGroupingEngine = new TextGroupingEngine();
     private final BookTrackingEngine bookTrackingEngine = new BookTrackingEngine();
+    private final TextObservationStabilizer textObservationStabilizer =
+            new TextObservationStabilizer();
+    private List<BookTextSnapshot> latestBookTextSnapshots = Collections.emptyList();
 
     private volatile long lastAnalysisTime = 0;
     private static final long ANALYSIS_INTERVAL = 500;
@@ -329,6 +335,8 @@ public class ScannerActivity extends AppCompatActivity {
         txtRecognisedText.setVisibility(TextView.VISIBLE);
 
         bookTrackingEngine.reset();
+        textObservationStabilizer.reset();
+        latestBookTextSnapshots = Collections.emptyList();
         bookDetectionOverlay.clear();
         synchronized (detectedTexts) {
             detectedTexts.clear();
@@ -342,6 +350,8 @@ public class ScannerActivity extends AppCompatActivity {
     private void stopScanning() {
 
         scanSessions.stopSession();
+        textObservationStabilizer.reset();
+        latestBookTextSnapshots = Collections.emptyList();
         bookDetectionOverlay.clear();
 
         if (imageAnalysis != null) {
@@ -474,6 +484,8 @@ public class ScannerActivity extends AppCompatActivity {
             previouslyTrackedIds.add(book.getId());
         }
         List<TrackedBook> trackedBooks = bookTrackingEngine.update(candidates);
+        latestBookTextSnapshots = textObservationStabilizer.processFrame(
+                bookTrackingEngine.getCurrentFrameNumber(), trackedBooks);
         updateDetectionOverlay(trackedBooks, previouslyTrackedIds, sourceTransform);
 
         String displayOutput = buildTrackedBookReport(trackedBooks);
