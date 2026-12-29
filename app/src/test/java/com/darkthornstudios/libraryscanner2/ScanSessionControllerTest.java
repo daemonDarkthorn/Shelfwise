@@ -43,4 +43,21 @@ public class ScanSessionControllerTest {
         assertFalse(sessions.isScanning());
         assertEquals(-1, sessions.tryStartOperation());
     }
+
+    @Test
+    public void stoppingAndStartingSessionInvalidatesPreviousGeneration() {
+        ScanSessionController sessions = new ScanSessionController();
+        sessions.startSession();
+        long oldOperation = sessions.tryStartOperation();
+
+        sessions.stopSession();
+        long nextSession = sessions.startSession();
+
+        assertFalse(sessions.isCurrentSession(oldOperation));
+        assertTrue(nextSession > oldOperation);
+        assertEquals(-1, sessions.tryStartOperation());
+
+        sessions.finishOperation(oldOperation);
+        assertEquals(nextSession, sessions.tryStartOperation());
+    }
 }
