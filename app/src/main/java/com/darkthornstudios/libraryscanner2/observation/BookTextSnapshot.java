@@ -14,7 +14,7 @@ public final class BookTextSnapshot {
     private final List<TextObservation> stableObservations;
     private final List<TextObservation> temporaryObservations;
 
-    BookTextSnapshot(int trackingId, int frameNumber, List<TextObservation> observations) {
+    public BookTextSnapshot(int trackingId, int frameNumber, List<TextObservation> observations) {
         this.trackingId = trackingId;
         this.frameNumber = frameNumber;
         this.observations = Collections.unmodifiableList(new ArrayList<>(observations));

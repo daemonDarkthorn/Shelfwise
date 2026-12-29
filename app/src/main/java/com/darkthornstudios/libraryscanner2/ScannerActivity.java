@@ -59,6 +59,8 @@ import com.darkthornstudios.libraryscanner2.overlay.BookDetectionOverlay;
 import com.darkthornstudios.libraryscanner2.overlay.DetectionOverlayItem;
 import com.darkthornstudios.libraryscanner2.observation.BookTextSnapshot;
 import com.darkthornstudios.libraryscanner2.observation.TextObservationStabilizer;
+import com.darkthornstudios.libraryscanner2.recognition.BookRecognitionResult;
+import com.darkthornstudios.libraryscanner2.recognition.BookTextRecognitionEngine;
 
 import android.graphics.RectF;
 
@@ -113,7 +115,10 @@ public class ScannerActivity extends AppCompatActivity {
     private final BookTrackingEngine bookTrackingEngine = new BookTrackingEngine();
     private final TextObservationStabilizer textObservationStabilizer =
             new TextObservationStabilizer();
+    private final BookTextRecognitionEngine bookTextRecognitionEngine =
+            new BookTextRecognitionEngine();
     private List<BookTextSnapshot> latestBookTextSnapshots = Collections.emptyList();
+    private List<BookRecognitionResult> latestBookRecognitionResults = Collections.emptyList();
 
     private volatile long lastAnalysisTime = 0;
     private static final long ANALYSIS_INTERVAL = 500;
@@ -337,6 +342,7 @@ public class ScannerActivity extends AppCompatActivity {
         bookTrackingEngine.reset();
         textObservationStabilizer.reset();
         latestBookTextSnapshots = Collections.emptyList();
+        latestBookRecognitionResults = Collections.emptyList();
         bookDetectionOverlay.clear();
         synchronized (detectedTexts) {
             detectedTexts.clear();
@@ -352,6 +358,7 @@ public class ScannerActivity extends AppCompatActivity {
         scanSessions.stopSession();
         textObservationStabilizer.reset();
         latestBookTextSnapshots = Collections.emptyList();
+        latestBookRecognitionResults = Collections.emptyList();
         bookDetectionOverlay.clear();
 
         if (imageAnalysis != null) {
@@ -486,6 +493,11 @@ public class ScannerActivity extends AppCompatActivity {
         List<TrackedBook> trackedBooks = bookTrackingEngine.update(candidates);
         latestBookTextSnapshots = textObservationStabilizer.processFrame(
                 bookTrackingEngine.getCurrentFrameNumber(), trackedBooks);
+        List<BookRecognitionResult> recognitionResults = new ArrayList<>(latestBookTextSnapshots.size());
+        for (BookTextSnapshot snapshot : latestBookTextSnapshots) {
+            recognitionResults.add(bookTextRecognitionEngine.recognize(snapshot));
+        }
+        latestBookRecognitionResults = Collections.unmodifiableList(recognitionResults);
         updateDetectionOverlay(trackedBooks, previouslyTrackedIds, sourceTransform);
 
         String displayOutput = buildTrackedBookReport(trackedBooks);
@@ -648,6 +660,9 @@ public class ScannerActivity extends AppCompatActivity {
     protected void onDestroy() {
 
         scanSessions.destroy();
+        textObservationStabilizer.reset();
+        latestBookTextSnapshots = Collections.emptyList();
+        latestBookRecognitionResults = Collections.emptyList();
 
         if (cameraPreview != null && waitingForPreviewLayout) {
             cameraPreview.removeOnLayoutChangeListener(previewLayoutListener);
