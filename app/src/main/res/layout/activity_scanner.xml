@@ -14,11 +14,12 @@
         app:scaleType="fillCenter" />
 
     <!-- Scanner Overlay -->
-    <View
-        android:id="@+id/scannerOverlay"
+    <com.darkthornstudios.libraryscanner2.overlay.BookDetectionOverlay
+        android:id="@+id/bookDetectionOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="@android:color/transparent" />
+        android:background="@android:color/transparent"
+        android:importantForAccessibility="no" />
 
     <!-- Top Bar -->
     <LinearLayout

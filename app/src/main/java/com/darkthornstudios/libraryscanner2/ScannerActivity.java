@@ -18,8 +18,13 @@ import androidx.camera.core.Camera;
 import androidx.camera.core.CameraSelector;
 import androidx.camera.core.ExperimentalGetImage;
 import androidx.camera.core.Preview;
+import androidx.camera.core.UseCaseGroup;
+import androidx.camera.core.ViewPort;
 import androidx.camera.lifecycle.ProcessCameraProvider;
 import androidx.camera.view.PreviewView;
+import androidx.camera.view.transform.CoordinateTransform;
+import androidx.camera.view.transform.ImageProxyTransformFactory;
+import androidx.camera.view.transform.OutputTransform;
 import androidx.core.content.ContextCompat;
 import androidx.camera.core.ImageAnalysis;
 import androidx.camera.core.ImageProxy;
@@ -33,12 +38,14 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
 import android.media.Image;
 
 import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.Locale;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.Iterator;
 import java.util.concurrent.atomic.AtomicBoolean;
 import com.darkthornstudios.libraryscanner2.detection.BookCandidate;
@@ -47,6 +54,10 @@ import com.darkthornstudios.libraryscanner2.detection.TextBounds;
 import com.darkthornstudios.libraryscanner2.detection.TextGroupingEngine;
 import com.darkthornstudios.libraryscanner2.tracking.BookTrackingEngine;
 import com.darkthornstudios.libraryscanner2.tracking.TrackedBook;
+import com.darkthornstudios.libraryscanner2.overlay.BookDetectionOverlay;
+import com.darkthornstudios.libraryscanner2.overlay.DetectionOverlayItem;
+
+import android.graphics.RectF;
 
 import com.google.common.util.concurrent.ListenableFuture;
 
@@ -68,6 +79,31 @@ public class ScannerActivity extends AppCompatActivity {
     private TextRecognizer textRecognizer;
     private ExecutorService cameraExecutor;
     private View ocrResultsPanel;
+    private BookDetectionOverlay bookDetectionOverlay;
+    private boolean waitingForPreviewLayout;
+    private final ImageProxyTransformFactory imageProxyTransformFactory =
+            new ImageProxyTransformFactory();
+
+    private final View.OnLayoutChangeListener previewLayoutListener =
+            new View.OnLayoutChangeListener() {
+                @Override
+                public void onLayoutChange(
+                        View view,
+                        int left,
+                        int top,
+                        int right,
+                        int bottom,
+                        int oldLeft,
+                        int oldTop,
+                        int oldRight,
+                        int oldBottom) {
+                if (cameraPreview != null && cameraPreview.getViewPort() != null) {
+                    cameraPreview.removeOnLayoutChangeListener(this);
+                    waitingForPreviewLayout = false;
+                    bindCamera();
+                }
+                }
+            };
 
 
     private final TextGroupingEngine textGroupingEngine = new TextGroupingEngine();
@@ -117,6 +153,11 @@ public class ScannerActivity extends AppCompatActivity {
     private void initialiseViews() {
 
         cameraPreview = findViewById(R.id.cameraPreview);
+        cameraPreview.setImplementationMode(PreviewView.ImplementationMode.COMPATIBLE);
+        imageProxyTransformFactory.setUsingRotationDegrees(true);
+        // ML Kit receives the full ImageProxy buffer plus rotationDegrees, not a crop-relative image.
+        imageProxyTransformFactory.setUsingCropRect(false);
+        bookDetectionOverlay = findViewById(R.id.bookDetectionOverlay);
 
         txtScannerStatus = findViewById(R.id.txtScannerStatus);
         txtScanInstructions = findViewById(R.id.txtScanInstructions);
@@ -199,9 +240,19 @@ public class ScannerActivity extends AppCompatActivity {
 
     private void bindCamera() {
 
-        if (cameraProvider == null) {
+        if (cameraProvider == null || scanSessions.isDestroyed()) {
             return;
         }
+
+        ViewPort viewPort = cameraPreview.getViewPort();
+        if (viewPort == null) {
+            if (!waitingForPreviewLayout) {
+                waitingForPreviewLayout = true;
+                cameraPreview.addOnLayoutChangeListener(previewLayoutListener);
+            }
+            return;
+        }
+        waitingForPreviewLayout = false;
 
         cameraProvider.unbindAll();
 
@@ -220,14 +271,19 @@ public class ScannerActivity extends AppCompatActivity {
                 )
                 .build();
 
-        // Bind Camera
+        UseCaseGroup useCaseGroup = new UseCaseGroup.Builder()
+                .setViewPort(viewPort)
+                .addUseCase(preview)
+                .addUseCase(imageAnalysis)
+                .build();
+
+        // Bind both use cases to the PreviewView viewport so their visible crop matches.
         try {
 
             camera = cameraProvider.bindToLifecycle(
                     this,
                     cameraSelector,
-                    preview,
-                    imageAnalysis
+                    useCaseGroup
             );
 
             txtScannerStatus.setText("Camera ready");
@@ -273,6 +329,7 @@ public class ScannerActivity extends AppCompatActivity {
         txtRecognisedText.setVisibility(TextView.VISIBLE);
 
         bookTrackingEngine.reset();
+        bookDetectionOverlay.clear();
         synchronized (detectedTexts) {
             detectedTexts.clear();
         }
@@ -285,6 +342,7 @@ public class ScannerActivity extends AppCompatActivity {
     private void stopScanning() {
 
         scanSessions.stopSession();
+        bookDetectionOverlay.clear();
 
         if (imageAnalysis != null) {
             imageAnalysis.clearAnalyzer();
@@ -349,6 +407,9 @@ public class ScannerActivity extends AppCompatActivity {
                     mediaImage,
                     imageProxy.getImageInfo().getRotationDegrees()
             );
+            // Capture from this exact proxy before ML Kit completes and closes it.
+            OutputTransform sourceTransform =
+                    imageProxyTransformFactory.getOutputTransform(imageProxy);
             com.google.android.gms.tasks.Task<Text> recognitionTask =
                     textRecognizer.process(inputImage);
 
@@ -361,7 +422,7 @@ public class ScannerActivity extends AppCompatActivity {
                     ContextCompat.getMainExecutor(this),
                     results -> {
                         if (scanSessions.isCurrentSession(operationSession)) {
-                            displayRecognisedText(results);
+                            displayRecognisedText(results, sourceTransform);
                         }
                     }
             );
@@ -402,18 +463,74 @@ public class ScannerActivity extends AppCompatActivity {
         }
     }
 
-    private void displayRecognisedText(Text results) {
+    private void displayRecognisedText(Text results, OutputTransform sourceTransform) {
 
         collectDetectedText(results);
 
         List<DetectedTextLine> lines = extractTextLines(results);
         List<BookCandidate> candidates = textGroupingEngine.groupLines(lines);
+        Set<Integer> previouslyTrackedIds = new HashSet<>();
+        for (TrackedBook book : bookTrackingEngine.getTrackedBooks()) {
+            previouslyTrackedIds.add(book.getId());
+        }
         List<TrackedBook> trackedBooks = bookTrackingEngine.update(candidates);
+        updateDetectionOverlay(trackedBooks, previouslyTrackedIds, sourceTransform);
 
         String displayOutput = buildTrackedBookReport(trackedBooks);
 
         txtRecognisedText.setText(displayOutput);
         txtScannerStatus.setText("Tracked books: " + trackedBooks.size());
+    }
+
+    private void updateDetectionOverlay(
+            List<TrackedBook> trackedBooks,
+            Set<Integer> previouslyTrackedIds,
+            OutputTransform sourceTransform) {
+
+        OutputTransform targetTransform = cameraPreview.getOutputTransform();
+        if (targetTransform == null) {
+            bookDetectionOverlay.clear();
+            return;
+        }
+
+        CoordinateTransform coordinateTransform =
+                new CoordinateTransform(sourceTransform, targetTransform);
+        int currentFrame = bookTrackingEngine.getCurrentFrameNumber();
+        List<DetectionOverlayItem> overlayItems = new ArrayList<>();
+
+        for (TrackedBook book : trackedBooks) {
+            if (book.getLastSeenFrame() != currentFrame) {
+                continue;
+            }
+
+            TextBounds bounds = book.getBounds();
+            RectF previewBounds = new RectF(
+                    bounds.getLeft(), bounds.getTop(),
+                    bounds.getRight(), bounds.getBottom());
+            coordinateTransform.mapRect(previewBounds);
+
+            StringBuilder recognisedText = new StringBuilder();
+            for (DetectedTextLine line : book.getLines()) {
+                if (recognisedText.length() > 0) {
+                    recognisedText.append(" ");
+                }
+                recognisedText.append(line.getText());
+            }
+
+            DetectionOverlayItem.DetectionState state =
+                    previouslyTrackedIds.contains(book.getId())
+                            ? DetectionOverlayItem.DetectionState.ESTABLISHED_TRACK
+                            : DetectionOverlayItem.DetectionState.NEW_CANDIDATE;
+            overlayItems.add(new DetectionOverlayItem(
+                    book.getId(),
+                    previewBounds.left,
+                    previewBounds.top,
+                    previewBounds.right,
+                    previewBounds.bottom,
+                    state,
+                    recognisedText.toString()));
+        }
+        bookDetectionOverlay.setItems(overlayItems);
     }
 
     private String normaliseText(String text)
@@ -519,6 +636,11 @@ public class ScannerActivity extends AppCompatActivity {
     protected void onDestroy() {
 
         scanSessions.destroy();
+
+        if (cameraPreview != null && waitingForPreviewLayout) {
+            cameraPreview.removeOnLayoutChangeListener(previewLayoutListener);
+            waitingForPreviewLayout = false;
+        }
 
         if (imageAnalysis != null) {
             imageAnalysis.clearAnalyzer();
